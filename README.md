@@ -13,7 +13,8 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:5173** in any modern desktop browser (Chrome, Firefox, Safari).
+Once the dev server starts, it will print something like `Local: http://localhost:5173`.
+Copy that URL and paste it into your browser — it won't work until `npm run dev` is running in the terminal.
 
 ```bash
 npm run build   # production build to dist/
@@ -123,7 +124,7 @@ Text shapes also expose content string and font size. Stars use a fixed inner-ra
 
 ## Project Structure
 
-
+```
 src/
 ├── App.jsx                  - useReducer state + top-level layout
 ├── styles.css               - all styles, CSS variables, grid, controls
@@ -133,7 +134,7 @@ src/
     ├── SelectionOverlay.jsx  - dashed outline, 8 resize handles, rotation handle
     ├── Toolbar.jsx           - shape buttons, undo/redo/delete
     └── PropertiesPanel.jsx   - numeric inputs, colour pickers, layer controls
-
+```
 
 Canvas owns all interaction logic. The other four components are purely presentational - they receive props and fire callbacks, no internal state of their own.
 
@@ -151,17 +152,32 @@ There was also a bug where dragging a shape outside the SVG boundary left the dr
 
 Beyond those fixes I read through all of it and manually tested each interaction type before calling it done.
 
----
+## Evaluation Dataset
 
-## Browser Compatibility
+Not applicable in the traditional sense. There is no dataset; The "inputs" are mouse gestures and the "outputs" are shape transformations rendered in the browser. Manual interaction testing served as the evaluation method.
 
-Tested on Chrome 124, Firefox 125, and Safari 17.4 on macOS.
+## Evaluation Methods
 
-**All core interactions work across all three.** One visual difference worth noting: the `type="color"` input in the properties panel renders as a small square swatch in Safari rather than the wider button you get in Chrome and Firefox. It still works, it just looks different.
+I tested each interaction type manually across the three supported browsers (Chrome, Firefox, Safari):
 
-Touch and stylus input are not supported. The interactions use mouse events (`onMouseDown`, `onMouseMove`) rather than pointer events, so the editor is desktop-only.
+- Move: dragged shapes to different positions and confirmed cx/cy updated in the properties panel
+- Resize: dragged all 8 handles at 0°, 45°, and rotated angles, checked dimensions stayed correct and handles tracked the cursor
+- Rotate: dragged the rotation handle through full circles, confirmed the shape followed
+- Recolor: used both the colour picker and swatches, confirmed SVG fill/stroke updated immediately
+- Undo/Redo: chained multiple actions and stepped back through them, confirmed each undo restored the correct prior state
+- Layer order: stacked overlapping shapes and confirmed Bring to Front / Send to Back changed draw order
+- Delete: selected and deleted shapes, confirmed selection cleared afterwards
+- Text: changed content and font size in the panel, confirmed SVG re-rendered
 
----
+## Experimental Results
+
+All core interactions work as expected in Chrome, Firefox, and Safari on desktop. A few observations from testing:
+
+- Resize on rotated shapes works correctly across angles. The local-space coordinate transform holds up.
+- Undo granularity is per gesture (one entry per drag), not per pixel, which feels correct.
+- The colour picker renders differently in Safari (small square swatch vs wider button in Chrome/Firefox) but functions the same.
+- Line handles have a bug where corner handles accidentally add height to the line. Noted in Known Issues.
+- Resize cursor hints do not rotate with the shape due to a CSS limitation. Also noted in Known Issues.
 
 ## Known Issues
 
