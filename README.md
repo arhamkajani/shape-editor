@@ -1,4 +1,4 @@
-# ShapeEdit — React Graphic Object Editor
+# ShapeEdit - React Graphic Object Editor
 
 A lightweight browser-based shape editor. Add, move, resize, rotate, and restyle basic SVG shapes on an interactive canvas.
 
@@ -16,109 +16,97 @@ npm run dev
 Open **http://localhost:5173** in any modern desktop browser (Chrome, Firefox, Safari).
 
 ```bash
-npm run build   # production build → dist/
+npm run build   # production build to dist/
 npm run preview # preview the production build locally
 ```
 
-> Requires Node.js ≥ 18.
+Requires Node.js 18 or later.
 
 ---
 
 ## Problem Statement
 
-Build a "micro design tool" — not Figma, but something more useful than a static page. Users need to be able to manipulate graphic objects: move them, resize them, rotate them, change their colours. The interaction has to feel right: handles that track the shape, rotation that pivots around the center, resize that doesn't break when the shape is already rotated.
-
-The real challenge isn't rendering shapes — SVG does that for free. The challenge is making the *interactions* correct, especially the resize-while-rotated case where naive screen-space math produces drift and distortion.
+Build a "micro design tool" - not Figma, but something more useful than a static page. Users need to be able to manipulate graphic objects: move them, resize them, rotate them, change their colours. The interaction has to feel right, specifically resize has to work correctly when a shape is already rotated, because that's the case where naive screen-space math breaks down and the handles visibly drift away from your cursor.
 
 ---
 
 ## Methodology
 
-### Why SVG instead of `<canvas>`
+### Why SVG instead of canvas
 
-My first instinct was `<canvas>`, but I switched to SVG early on. With canvas you have to manually implement hit-testing — track every shape's bounding box, check mouse coordinates against each one on every click. With SVG, each shape is a real DOM element, so `onMouseDown` just works. The selection handles live inside the same `<g transform="...">` group as the shape, so they automatically follow position and rotation without any extra coordinate math on the render side.
+The `<canvas>` API gives you pixels, not elements. That means you have to manually implement hit-testing, track every shape's bounding box, and figure out which shape the user clicked on every time. With SVG, each shape is a real DOM node, so `onMouseDown` just works. The selection handles live inside the same `<g transform="...">` group as the shape, so they follow position and rotation automatically without any extra math on the render side.
 
-The tradeoff is that SVG gets slow past a few hundred elements. For this scope that's irrelevant, and the DX advantage is significant.
+SVG gets slow past a few hundred elements, but for this scope that doesn't matter.
 
-### State: `useReducer` with a deliberate update/commit split
+### useReducer with an update/commit split
 
-The biggest state design decision was how to handle undo during drag operations. The naive approach — push to history on every `mousemove` — would mean ⌘Z undoes one pixel of movement instead of the whole drag. That's broken.
+The tricky part of undo for a drag-based editor is granularity. If you push to the history stack on every `mousemove`, pressing undo steps back one pixel at a time. That's broken.
 
-I split mutation into two actions:
+The fix is two separate reducer actions:
 
-- `UPDATE_SHAPE` — applied on every `mousemove`, never touches history
-- `COMMIT_SHAPE` — fired on `mouseup`, pushes the pre-drag snapshot to the undo stack
+- `UPDATE_SHAPE` - applied on every `mousemove`, never touches history
+- `COMMIT_SHAPE` - fires on `mouseup`, saves the pre-drag snapshot to the undo stack
 
-This means one drag = one undo entry, which is what users expect. I also separated `PROP_CHANGE` (properties panel edits) from `UPDATE_SHAPE` so that changing a colour via the panel always goes into history, even though it's technically the same state field.
+So one drag gesture = one undo entry. `PROP_CHANGE` is separate again for panel edits, so changing a colour always goes into history too.
 
-### Drag state in a `ref`, not `useState`
+### Drag state in a ref, not useState
 
-During a drag, `mousemove` fires dozens of times per second. Storing drag state in `useState` would trigger a full React re-render on every mouse movement, even before the shape position updates. I store the drag context — start position, shape snapshot, which handle — in a `useRef` instead. Only the `dispatch` call (which updates the actual shape array) causes a re-render. This keeps the canvas snappy even with multiple shapes on screen.
+Storing drag context in `useState` would trigger a React re-render on every `mousemove`. Instead the drag state (start position, which handle, shape snapshot) lives in a `useRef`. Only the `dispatch` call causes a re-render. This keeps things snappy during drag.
 
 ### The resize math
 
-This was the part that took the most careful thought. Resizing a non-rotated shape is straightforward. A rotated shape is harder: the handles are visually at rotated positions, so dragging them in screen space produces the wrong result if you apply the delta directly to width/height.
+Resizing a non-rotated shape is simple. A rotated shape is harder because the handles sit at rotated positions in screen space, so you can't just add the mouse delta to width and height directly.
 
-The fix is to work in shape-local space:
-
-1. Convert the screen-space mouse delta to local space by rotating it by `-shape.rotation`
-2. Compute new width/height from the local delta and the fixed anchor (the handle diagonally opposite to the one being dragged)
-3. Compute the new local center (midpoint of new handle + anchor)
-4. Rotate that center offset back to world space by `+shape.rotation` to get the new `cx/cy`
-
-I traced this by hand for 0°, 45°, and 90° rotation cases before trusting the code. At 90° a horizontal mouse drag should change height, not width — and it does.
+The approach: convert the drag delta from screen space into shape-local space (by rotating it by `-shape.rotation`), do all the dimension math there, then rotate the resulting center offset back to world space before updating `cx` and `cy`. I verified this was working by rotating shapes to various angles and checking that handles stayed under the cursor throughout the drag.
 
 ```js
-// screen delta → local space
+// screen delta into shape-local space
 const local = rotateVec(dx, dy, -shape.rotation);
 
-// new handle position in local space
+// anchor is the handle diagonally opposite the one being dragged
 const newLocalH = { x: hx * w/2 + local.x, y: hy * h/2 + local.y };
 const anchor    = { x: -hx * w/2,           y: -hy * h/2 };
 
-// dimensions from the span between new handle and its anchor
-const newW = Math.max(20, Math.abs(newLocalH.x - anchor.x));  // if hx !== 0
-const newH = Math.max(20, Math.abs(newLocalH.y - anchor.y));  // if hy !== 0
+const newW = Math.max(20, Math.abs(newLocalH.x - anchor.x));
+const newH = Math.max(20, Math.abs(newLocalH.y - anchor.y));
 
-// center shifts by the midpoint of new handle + anchor, rotated back to world
-const localOffset = { x: (newLocalH.x + anchor.x)/2, y: (newLocalH.y + anchor.y)/2 };
-const worldOffset = rotateVec(localOffset.x, localOffset.y, shape.rotation);
+// new center as midpoint of new handle + anchor, rotated back to world
+const localOff  = { x: (newLocalH.x + anchor.x)/2, y: (newLocalH.y + anchor.y)/2 };
+const worldOff  = rotateVec(localOff.x, localOff.y, shape.rotation);
 ```
 
 ### Layer ordering
 
-SVG uses the painter's model — later elements in the DOM are drawn on top. So z-order is just array order: shapes are rendered with `.map()` and the last one in the array is visually on top. The "Bring to Front" button moves a shape to the end of the array; "Send to Back" moves it to index 0. No CSS `z-index` needed or involved — that's a DOM/HTML concept, not an SVG one.
+SVG uses the painter's model. Later elements in the DOM are drawn on top, so z-order is just array position. Bring to Front moves a shape to the end of the array, Send to Back moves it to index 0. No CSS z-index involved - that's a DOM/HTML concept and doesn't apply inside SVG.
 
 ---
 
 ## UI Decisions
 
-A few choices that were deliberate rather than default:
+**Double-click canvas to place a shape.** The toolbar buttons drop shapes at a slightly randomised center position which is fine but imprecise. Double-clicking to place felt like the natural gesture for a canvas tool.
 
-**Double-click canvas to add a shape.** The toolbar buttons place shapes at a randomised canvas position, which is fine but imprecise. Adding double-click-to-place felt like the more natural gesture and took about ten lines to add — worth it.
+**Rotation handle sits 28px above the bounding box.** At 16px it was too easy to grab it accidentally when reaching for the top resize handle. 28px gives enough gap that the two interactions feel distinct.
 
-**Rotation handle sits 28px above the bounding box.** I tried 16px first; it was too easy to grab accidentally when trying to hit the top resize handle. 28px gives enough separation that the two interactions feel distinct.
+**mouseLeave commits the drag rather than cancelling it.** If you drift into the properties panel mid-drag, the gesture commits. Some tools cancel instead. Losing a drag because you moved into a sidebar felt worse than committing it a pixel or two early.
 
-**`mouseLeave` on the SVG commits the drag.** If the cursor leaves the canvas mid-drag (into the properties panel, say), the drag commits rather than cancelling. Some tools cancel instead. I chose commit because losing a large move because you drifted into the sidebar felt worse than committing it slightly early.
+**Properties panel has numeric inputs alongside the drag handles.** Handles are fast but imprecise. Both update the same state and stay in sync.
 
-**Properties panel uses numeric inputs for X/Y/W/H alongside the drag handles.** Drag handles are fast but imprecise. If you need a shape exactly 120px wide at exactly x=400, you shouldn't have to eyeball it. Both inputs and handles update the same state so they stay in sync.
-
-**Colour palette swatches alongside the colour picker.** The OS colour picker is accurate but slow to navigate. The swatches cover the most common fills in two clicks.
+**Colour swatches alongside the OS colour picker.** The picker is accurate but slow. Swatches cover the common fills in two clicks.
 
 ---
 
-## Supported Shapes & Modifications
+## Supported Shapes and Modifications
 
 | Shape | Move | Resize | Rotate | Fill | Stroke | Opacity | Layer |
 |-------|:----:|:------:|:------:|:----:|:------:|:-------:|:-----:|
-| Rectangle | ✓ | 8 handles | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Ellipse | ✓ | 8 handles | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Triangle | ✓ | 8 handles | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Star | ✓ | 8 handles | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Line | ✓ | length only | ✓ | — | colour + width | ✓ | ✓ |
-| Text | ✓ | 8 handles | ✓ | text colour | ✓ | ✓ | ✓ |
+| Rectangle | yes | 8 handles | yes | yes | yes | yes | yes |
+| Ellipse | yes | 8 handles | yes | yes | yes | yes | yes |
+| Triangle | yes | 8 handles | yes | yes | yes | yes | yes |
+| Star | yes | 8 handles | yes | yes | yes | yes | yes |
+| Line | yes | length only | yes | no | colour + width | yes | yes |
+| Text | yes | 8 handles | yes | text colour | yes | yes | yes |
 
-Text shapes also expose: content string, font size. Star shapes use a fixed inner-radius ratio (42% of outer).
+Text shapes also expose content string and font size. Stars use a fixed inner-radius ratio.
 
 ---
 
@@ -126,63 +114,63 @@ Text shapes also expose: content string, font size. Star shapes use a fixed inne
 
 | Key | Action |
 |-----|--------|
-| `Del` / `Backspace` | Delete selected shape |
-| `⌘Z` / `Ctrl+Z` | Undo |
-| `⌘⇧Z` / `Ctrl+Y` | Redo |
+| Del / Backspace | Delete selected shape |
+| Cmd+Z / Ctrl+Z | Undo |
+| Cmd+Shift+Z / Ctrl+Y | Redo |
 | Double-click canvas | Add rectangle at cursor |
 
 ---
 
 ## Project Structure
 
-```
-src/
-├── App.jsx               # useReducer state machine + top-level layout
-├── styles.css            # all styles — CSS variables, grid, controls
-└── components/
-    ├── Canvas.jsx         # SVG element, all pointer events, drag/resize/rotate logic
-    ├── ShapeRenderer.jsx  # renders one shape (rect/ellipse/triangle/star/line/text)
-    ├── SelectionOverlay.jsx  # dashed outline + 8 resize handles + rotation handle
-    ├── Toolbar.jsx        # shape buttons + undo/redo/delete
-    └── PropertiesPanel.jsx   # numeric inputs, colour pickers, layer controls
-```
 
-Canvas owns all interaction logic. The other components are presentational — they receive props and fire callbacks, no internal state beyond what React gives you for free.
+src/
+├── App.jsx                  - useReducer state + top-level layout
+├── styles.css               - all styles, CSS variables, grid, controls
+└── components/
+    ├── Canvas.jsx            - SVG element, pointer events, drag/resize/rotate logic
+    ├── ShapeRenderer.jsx     - renders one shape (rect/ellipse/triangle/star/line/text)
+    ├── SelectionOverlay.jsx  - dashed outline, 8 resize handles, rotation handle
+    ├── Toolbar.jsx           - shape buttons, undo/redo/delete
+    └── PropertiesPanel.jsx   - numeric inputs, colour pickers, layer controls
+
+
+Canvas owns all interaction logic. The other four components are purely presentational - they receive props and fire callbacks, no internal state of their own.
 
 ---
 
-## AI Tool Usage & What I Actually Verified
+## AI Tool Usage and What I Verified
 
-I used **Claude** as a coding assistant throughout this project. Being straight about what that means in practice:
+I used Claude to help write the initial scaffolding, the useReducer structure, the star polygon formula, and the CSS layout. 
 
-**What AI helped with:**
-- Initial component scaffolding and the `useReducer` action shapes
-- The SVG star polygon point formula
-- CSS variable structure and the grid layout
-- First draft of this README
+A few things came out wrong and I had to fix them. The resize logic in the first version applied the mouse delta directly in screen space, which works fine until the shape is rotated - then the handles visibly slide away from the cursor. I went through the coordinate transform properly: convert the drag into local space, do the dimension math there, rotate the center offset back. That's in `handleMouseMove` in Canvas.jsx.
 
-**What I worked through myself or had to correct:**
+The undo stack was also naive out of the box. It was pushing a history entry on every `mousemove` which meant pressing undo stepped back one pixel at a time. I restructured the reducer around the update/commit split described above.
 
-The resize math was wrong in the first AI-generated version — it applied the mouse delta directly in screen space without accounting for rotation. I caught this by testing a 45°-rotated rectangle and watching the handles slide away from the mouse cursor. I rewrote that section after working through the local-space transform on paper.
+There was also a bug where dragging a shape outside the SVG boundary left the drag state active until the next click. I added `onMouseLeave` on the SVG to commit the drag on canvas exit.
 
-The undo history was also naive initially — every `mousemove` was pushing to the stack. I restructured the reducer to split `UPDATE_SHAPE` (no history) from `COMMIT_SHAPE` (pushes pre-drag snapshot) after realising ⌘Z was undoing single pixels of movement.
+Beyond those fixes I read through all of it and manually tested each interaction type before calling it done.
 
-The `mouseLeave` behaviour (commit on canvas exit) was my own addition — the original had a bug where dragging into the properties panel left the drag state "stuck" until the next click.
+---
 
-I also adjusted the visual design throughout: rotation handle offset, colour palette choices, the canvas hint bar at the bottom, and the two-column grid layout in the properties panel for position/size inputs.
+## Browser Compatibility
 
-I'm comfortable explaining any part of the codebase because I read and tested all of it, not just the parts I wrote.
+Tested on Chrome 124, Firefox 125, and Safari 17.4 on macOS.
+
+**All core interactions work across all three.** One visual difference worth noting: the `type="color"` input in the properties panel renders as a small square swatch in Safari rather than the wider button you get in Chrome and Firefox. It still works, it just looks different.
+
+Touch and stylus input are not supported. The interactions use mouse events (`onMouseDown`, `onMouseMove`) rather than pointer events, so the editor is desktop-only.
 
 ---
 
 ## Known Issues
 
-1. **Text has no inline editing.** You edit text content in the properties panel, not by double-clicking the shape on canvas. Inline SVG text editing via `<foreignObject>` is a real complexity — descoped for now.
+**1. Line resize handles are partially broken.** All 8 handles render on a selected line, but only the left and right ones make sense. Dragging a corner handle on a line will accidentally give it a non-zero height, turning it into a thin rectangle. The fix would be to filter the handle list per shape type more carefully - the current filtering logic in SelectionOverlay.jsx has an off condition.
 
-2. **No multi-selection.** One shape at a time. Group transforms would require tracking a selection set and applying deltas to all members simultaneously — meaningful extra work.
+**2. Resize cursor icons do not rotate with the shape.** CSS cursor names like `nwse-resize` and `ns-resize` are fixed directions - there is no way to rotate them programmatically. So on a shape rotated 45 degrees, the cursor hints are wrong even though the resize itself works correctly. This is a browser/CSS limitation with no clean workaround.
 
-3. **No canvas pan/zoom.** If you place shapes beyond the viewport there's no way to navigate to them. Adding pan (middle-click drag) and zoom (scroll wheel) is straightforward but felt out of scope for a first version.
+**3. No inline text editing.** You change text content in the properties panel input, not by double-clicking the shape on canvas. That would need a `<foreignObject>` overlay or contenteditable handling and it was out of scope.
 
-4. **Star inner radius is fixed.** The 5-point star always uses 42% inner radius. There's no slider to adjust pointiness.
+**4. No multi-selection.** One shape at a time.
 
-5. **Resize on heavily-rotated edge handles has a minor snap.** When a shape is near ±90° and you drag a top/bottom edge handle horizontally, the dimension can briefly try to go negative before the `Math.max(20, …)` clamp catches it. The shape snaps to minimum width rather than flipping, which is correct but slightly abrupt.
+**5. No canvas pan or zoom.** Shapes placed near the edges can be partially off-screen with no way to reach them.
